@@ -19,6 +19,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "fatfs.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -48,10 +49,19 @@
 SD_HandleTypeDef hsd1;
 
 /* USER CODE BEGIN PV */
+#define BMP_SIZE    30054
+#define BMP_HEADER  54
+#define WIDTH       100
+#define SQ_X        20    // левый край квадрата
+#define SQ_Y        20    // нижний край квадрата
+#define SQ_SIDE     60    // сторона квадрата
 
-uint8_t dst[512];
-int error_check;
-int N = 6;
+FATFS fileSystem;
+FIL filetest;
+__ALIGNED(4) uint8_t image[BMP_SIZE];
+UINT bytes;               // считано или записано за один вызов
+uint32_t total;           // всего считано или записано
+FRESULT result;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -125,17 +135,64 @@ Error_Handler();
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_SDMMC1_SD_Init();
+  MX_FATFS_Init();
   /* USER CODE BEGIN 2 */
+    result = f_mount(&fileSystem, SDPath, 1);
 
-  error_check = HAL_SD_ReadBlocks(&hsd1, dst, 0xbbe + 2*0x3a21, 1, timeout);
-  error_check = HAL_SD_WriteBlocks(&hsd1, dst, 0xbbe + 2*0x3a21, 1, timeout);
+    /* Чтение по 512 байт */
+    total = 0;
+    if (result == FR_OK)
+      result = f_open(&filetest, "red.bmp", FA_READ);
+    if (result == FR_OK)
+    {
+      while (total < BMP_SIZE)
+      {
+        UINT chunk = (BMP_SIZE - total > 512) ? 512 : (BMP_SIZE - total);
+        result = f_read(&filetest, &image[total], chunk, &bytes);
+        if (result != FR_OK || bytes == 0) break;
+        total += bytes;
+      }
+      f_close(&filetest);
+    }
 
-  /* USER CODE END 2 */
+    /* Рисуем квадрат (порядок: B, G, R) */
+    if (result == FR_OK && total == BMP_SIZE)
+    {
+      for (int y = SQ_Y; y < SQ_Y + SQ_SIDE; y++)
+      {
+        for (int x = SQ_X; x < SQ_X + SQ_SIDE; x++)
+        {
+          uint32_t p = BMP_HEADER + (y * WIDTH + x) * 3;
+          image[p]     = 0xCC;  // синий
+          image[p + 1] = 0x66;  // зеленый
+          image[p + 2] = 0x99;  // красный
+        }
+      }
+
+      /* Запись блоками по 512 байт */
+      total = 0;
+      result = f_open(&filetest, "red.bmp", FA_WRITE);
+      if (result == FR_OK)
+      {
+        while (total < BMP_SIZE)
+        {
+          UINT chunk = (BMP_SIZE - total > 512) ? 512 : (BMP_SIZE - total);
+          result = f_write(&filetest, &image[total], chunk, &bytes);
+          if (result != FR_OK || bytes != chunk) break;
+          total += bytes;
+        }
+        FRESULT close_result = f_close(&filetest);  // данные сохраняются на карту
+        if (result == FR_OK) result = close_result;
+      }
+    }
+    /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+//	error_check = HAL_SD_ReadBlocks(&hsd1, dst, add, 1, timeout);
+//	error_check = HAL_SD_WriteBlocks(&hsd1, dst, 32800, 1, timeout);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -218,7 +275,7 @@ static void MX_SDMMC1_SD_Init(void)
   hsd1.Init.ClockPowerSave = SDMMC_CLOCK_POWER_SAVE_DISABLE;
   hsd1.Init.BusWide = SDMMC_BUS_WIDE_4B;
   hsd1.Init.HardwareFlowControl = SDMMC_HARDWARE_FLOW_CONTROL_DISABLE;
-  hsd1.Init.ClockDiv = 10;
+  hsd1.Init.ClockDiv = 9;
   if (HAL_SD_Init(&hsd1) != HAL_OK)
   {
     Error_Handler();
