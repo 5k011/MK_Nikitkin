@@ -66,6 +66,7 @@ uint32_t total;           // всего считано или записано
 FRESULT result;
 uint32_t sumR, sumG, sumB;
 uint8_t avgR, avgG, avgB;
+int github_test;
 
 /* USER CODE END PV */
 
