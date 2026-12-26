@@ -50,18 +50,23 @@ SD_HandleTypeDef hsd1;
 
 /* USER CODE BEGIN PV */
 #define BMP_SIZE    30054
-#define BMP_HEADER  54
+#define BMP_HEADER  54 // заголовок файла чтоы скипнуть тип размер и палитру
 #define WIDTH       100
 #define SQ_X        20    // левый край квадрата
 #define SQ_Y        20    // нижний край квадрата
 #define SQ_SIDE     60    // сторона квадрата
 
 FATFS fileSystem;
-FIL filetest;
-__ALIGNED(4) uint8_t image[BMP_SIZE];
+FIL file;
+uint8_t image[BMP_SIZE];
+uint8_t listbuf[64]; // буфер для  лаб3
+char outtext[17]; // буфер для конечного файла, минимум 17 байт
 UINT bytes;               // считано или записано за один вызов
 uint32_t total;           // всего считано или записано
 FRESULT result;
+uint32_t sumR, sumG, sumB;
+uint8_t avgR, avgG, avgB;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -75,6 +80,66 @@ static void MX_SDMMC1_SD_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+// Запись значений rgb в конечный файл заготовленным текстом
+static uint32_t PutStr(char *dst, uint32_t pos, const char *s)
+{
+  while (*s) dst[pos++] = *s++; // добавить строку в буфер
+  return pos; // вернуть новую позицию
+}
+
+// добавить значение rgb в буфер
+static uint32_t PutNum(char *dst, uint32_t pos, uint8_t v)
+{
+  if (v >= 100) dst[pos++] = '0' + v / 100; //проверка на сотни
+  if (v >= 10)  dst[pos++] = '0' + (v / 10) % 10; //проверка на десятки
+  dst[pos++] = '0' + v % 10; // 0 - код символа начала
+  return pos; //вернуть новую позицию
+}
+
+// чтение BMP целиком блоками по 512 байт
+static FRESULT ReadBmp(const char *name)
+{
+  FRESULT res = f_open(&file, name, FA_READ); //открыть для чтения
+  if (res != FR_OK) return res;
+  uint32_t total = 0; //сколько уже лежит в image
+  while (total < BMP_SIZE)
+  {
+    UINT chunk = (BMP_SIZE - total > 512) ? 512 : (BMP_SIZE - total); //проверка на остаток как во 2 лабе
+    res = f_read(&file, &image[total], chunk, &bytes); //запись значений из файла в image
+    if (res != FR_OK) break;
+    total += bytes;
+  }
+  f_close(&file);
+  return res;
+}
+
+// запись BMP целиком блоками по 512 байт
+static FRESULT WriteBmp(const char *name)
+{
+  FRESULT res = f_open(&file, name, FA_WRITE);
+  if (res != FR_OK) return res;
+  uint32_t total = 0;
+  while (total < BMP_SIZE)
+  {
+    UINT chunk = (BMP_SIZE - total > 512) ? 512 : (BMP_SIZE - total);
+    res = f_write(&file, &image[total], chunk, &bytes);
+    if (res != FR_OK) break;
+    total += bytes;
+  }
+  f_close(&file);
+  return res;
+}
+
+// добавить к суммам все пиксели из image (порядок байт B, G, R)
+static void AddSums(void) //складываем пиксели
+{
+  for (uint32_t i = BMP_HEADER; i < BMP_SIZE; i += 3)
+  {
+    sumB += image[i];
+    sumG += image[i + 1];
+    sumR += image[i + 2];
+  }
+}
 /* USER CODE END 0 */
 
 /**
@@ -137,52 +202,78 @@ Error_Handler();
   MX_SDMMC1_SD_Init();
   MX_FATFS_Init();
   /* USER CODE BEGIN 2 */
+    char *names[4];
+    uint8_t cnt = 1;
+    uint32_t k, len;
+
     result = f_mount(&fileSystem, SDPath, 1);
 
-    /* Чтение по 512 байт */
-    total = 0;
+    /* 1. Читаем LAB3.txt и делим по запятым вручную */
     if (result == FR_OK)
-      result = f_open(&filetest, "red.bmp", FA_READ);
+      result = f_open(&file, "LAB3.txt", FA_READ);
     if (result == FR_OK)
     {
-      while (total < BMP_SIZE)
+      result = f_read(&file, listbuf, sizeof(listbuf) - 1, &bytes); // -1 чобы оставить место под \0
+      f_close(&file);
+      listbuf[bytes] = '\0';
+
+      names[0] = (char*)listbuf;
+      for (k = 0; k < bytes; k++)
       {
-        UINT chunk = (BMP_SIZE - total > 512) ? 512 : (BMP_SIZE - total);
-        result = f_read(&filetest, &image[total], chunk, &bytes);
-        if (result != FR_OK || bytes == 0) break;
-        total += bytes;
+        if (listbuf[k] == ',')
+        {
+          listbuf[k] = '\0';                       // конец текущего имени
+          if (cnt < 4) names[cnt++] = (char*)&listbuf[k + 1];
+        }
+        else if (listbuf[k] == '\r' || listbuf[k] == '\n' || listbuf[k] == ' ')
+        {
+          listbuf[k] = '\0';                       // обрезаем лишние символы
+        }
       }
-      f_close(&filetest);
+      if (cnt != 4) result = FR_INVALID_NAME;
     }
 
-    /* Рисуем квадрат (порядок: B, G, R) */
-    if (result == FR_OK && total == BMP_SIZE)
-    {
-      for (int y = SQ_Y; y < SQ_Y + SQ_SIDE; y++)
-      {
-        for (int x = SQ_X; x < SQ_X + SQ_SIDE; x++)
-        {
-          uint32_t p = BMP_HEADER + (y * WIDTH + x) * 3;
-          image[p]     = 0xCC;  // синий
-          image[p + 1] = 0x66;  // зеленый
-          image[p + 2] = 0x99;  // красный
-        }
-      }
+    /* 2. Суммы по картинкам 1 и 2 */
+    sumB = sumG = sumR = 0;
+    if (result == FR_OK) result = ReadBmp(names[0]);
+    if (result == FR_OK) AddSums();
+    if (result == FR_OK) result = ReadBmp(names[1]);
+    if (result == FR_OK) AddSums();
 
-      /* Запись блоками по 512 байт */
-      total = 0;
-      result = f_open(&filetest, "red.bmp", FA_WRITE);
+    /* 3. Средний цвет: делим на 2 * 10000 пикселей */
+    avgB = sumB / 20000; //100*100 2 картинки
+    avgG = sumG / 20000;
+    avgR = sumR / 20000;
+
+    /* 4. Закрашиваем картинку 3 (имя не трогаем) */
+    if (result == FR_OK) result = ReadBmp(names[2]);
+    if (result == FR_OK)
+    {
+      for (uint32_t i = BMP_HEADER; i < BMP_SIZE; i += 3)
+      {
+        image[i]     = avgB;
+        image[i + 1] = avgG;
+        image[i + 2] = avgR;
+      }
+      result = WriteBmp(names[2]);
+    }
+
+    /* 5. Текстовый файл со значениями B, G, R */
+    if (result == FR_OK)
+    {
+      len = 0;
+      len = PutStr(outtext, len, "B=");
+      len = PutNum(outtext, len, avgB);
+      len = PutStr(outtext, len, " G=");
+      len = PutNum(outtext, len, avgG);
+      len = PutStr(outtext, len, " R=");
+      len = PutNum(outtext, len, avgR);
+
+      result = f_open(&file, names[3], FA_WRITE | FA_CREATE_ALWAYS);
       if (result == FR_OK)
       {
-        while (total < BMP_SIZE)
-        {
-          UINT chunk = (BMP_SIZE - total > 512) ? 512 : (BMP_SIZE - total);
-          result = f_write(&filetest, &image[total], chunk, &bytes);
-          if (result != FR_OK || bytes != chunk) break;
-          total += bytes;
-        }
-        FRESULT close_result = f_close(&filetest);  // данные сохраняются на карту
-        if (result == FR_OK) result = close_result;
+        result = f_write(&file, outtext, len, &bytes);
+        f_close(&file);
       }
     }
     /* USER CODE END 2 */
